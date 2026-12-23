@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Santa Tracker admin</title>
+<link rel="icon" href="data:,">
+<style>
+  @font-face {
+    font-family: Figtree; font-weight: 300 900;
+    src: url("/vendor/@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2") format("woff2");
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    min-height: 100vh; padding: 48px 20px; background: #011b36; color: #f6fbfd;
+    font: 500 17px/1.45 Figtree, system-ui, sans-serif;
+  }
+  main { max-width: 520px; margin: 0 auto; }
+  h1 { font-size: 28px; font-weight: 750; line-height: 1.2; }
+  #state { margin: 8px 0 28px; color: #b5f3fc; }
+  button {
+    display: block; width: 100%; margin-bottom: 14px; padding: 18px 20px; text-align: left; cursor: pointer;
+    border: 2px solid #3a6389; border-radius: 10px; background: #0d3258; color: inherit; font: inherit;
+  }
+  button strong { display: block; font-size: 21px; font-weight: 700; }
+  button span { color: #cfe3ef; }
+  button:hover { border-color: #b5f3fc; }
+  button:focus-visible { outline: 3px solid #ffd76a; outline-offset: 3px; }
+  button[aria-pressed=true] { border-color: #ffd76a; background: #174a7a; cursor: default; }
+  button:disabled { opacity: .6; cursor: wait; }
+  #message { min-height: 1.5em; margin-top: 20px; }
+  #message.error { color: #ffb3ba; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Santa Tracker data</h1>
+  <p id="state">Checking…</p>
+  <button data-source="norad" aria-pressed="false"><strong>Live</strong><span>NORAD's route feed</span></button>
+  <button data-source="demo" aria-pressed="false"><strong>Demo</strong><span>Made-up trip that loops every 75 minutes</span></button>
+  <p id="message" role="status"></p>
+</main>
+<script>
+  const names = { norad: 'live NORAD data', demo: 'demo data' };
+  const buttons = [...document.querySelectorAll('button')];
+  const state = document.querySelector('#state'), message = document.querySelector('#message');
+  let current, busy = false;
+
+  function show(source) {
+    current = source;
+    state.textContent = `Screens are showing ${names[source]}.`;
+    for (const b of buttons) b.setAttribute('aria-pressed', b.dataset.source === source);
+  }
+  async function refresh() {
+    if (busy) return;
+    try {
+      const { source } = await (await fetch('/api/status')).json();
+      if (!busy) show(source);
+    } catch { state.textContent = "Can't reach the tracker."; }
+  }
+  async function choose(source) {
+    if (busy || source === current) return;
+    busy = true;
+    buttons.forEach(b => { b.disabled = true; });
+    message.className = '';
+    message.textContent = 'Switching…';
+    try {
+      const res = await fetch('/api/source', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source }),
+      });
+      if (!res.ok) throw new Error();
+      show(source);
+      message.textContent = `Switched to ${names[source]}. Open screens follow within a few seconds.`;
+    } catch {
+      message.className = 'error';
+      message.textContent = source === 'norad'
+        ? "Couldn't reach NORAD's feed, so nothing was changed. Try again in a moment."
+        : "Couldn't switch, so nothing was changed. Try again.";
+    }
+    buttons.forEach(b => { b.disabled = false; });
+    busy = false;
+  }
+  for (const b of buttons) b.addEventListener('click', () => choose(b.dataset.source));
+  refresh();
+  setInterval(refresh, 3000);
+</script>
+</body>
+</html>

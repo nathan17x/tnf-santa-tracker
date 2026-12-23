@@ -25,11 +25,11 @@ async function syncClock() {
 while (true) {
   try { await syncClock(); break; } catch { await new Promise(r => setTimeout(r, 2000)); }
 }
-setInterval(() => syncClock().catch(() => {}), 300_000);
 
 document.title = $('#title').textContent = status.title;
 $('#credit').textContent = status.credit;
-$('#demo-badge').hidden = !(status.source === 'demo' && status.showDemoBadge);
+const updateBadge = () => { $('#demo-badge').hidden = !(status.source === 'demo' && status.showDemoBadge); };
+updateBadge();
 
 const fit = () => stage.style.setProperty('--scale', Math.min(innerWidth / W, innerHeight / H));
 addEventListener('resize', fit);
@@ -108,9 +108,31 @@ const flakes = (() => { // light snowfall, fixed to the camera
 })();
 
 /* ---------- flight ---------- */
-const feed = new Feed(clock);
+let feed = new Feed(clock), shownSource = status.source;
 await feed.refresh();
 setInterval(() => feed.refresh(), 2000);
+
+setInterval(() => syncClock().catch(() => {}), 300_000);
+
+// Follow the source chosen on /admin. The new feed is loaded first, then cut to.
+let switching = false;
+setInterval(async () => {
+  if (switching) return;
+  switching = true;
+  try {
+    const latest = await (await fetch('/api/status', { signal: AbortSignal.timeout(5000) })).json();
+    if (latest.source !== shownSource) {
+      const next = new Feed(clock);
+      await next.refresh();
+      if (next.route.at(clock()).status !== undefined) {
+        feed = next;
+        shownSource = status.source = latest.source;
+        known.clear();
+        updateBadge();
+      }
+    }
+  } catch { /* server unreachable: keep showing what we have */ } finally { switching = false; }
+}, 2000);
 
 const F = 1 / 0.99330562; // geocentric to geodetic, to line up with the imagery
 const surface = ([x, y, z]) => new THREE.Vector3(x, z * F, -y).normalize();

@@ -5,23 +5,34 @@ Runs on one machine; any browser on the local network can open it.
 
 ## Run
 
-    npm install
-    npm start
+    docker compose up -d --build
 
-Open http://localhost:8080 (or http://<this machine's IP>:8080 from another client).
+Open http://localhost:2525 (or http://<this machine's IP>:2525 from another client).
+The container restarts by itself after a crash or when Docker starts, unless you stop it.
+For it to come back after a reboot, Docker Desktop must be set to start at login.
+
+    docker compose logs -f       # watch the log
+    docker compose restart       # after editing config.json
+    docker compose up -d --build # after changing code
+    docker compose stop          # stop until started again
+
+Use another port with `HOST_PORT=9000 docker compose up -d`; `port` in `config.json` only
+applies without Docker. To run without Docker: `npm install`, then `npm start`.
 
 ## Demo or live data
 
-`config.json` sets `"source"`:
+There are two sources:
 
 - `"demo"`: a made-up 75 minute trip that loops continuously. Set `"showDemoBadge": true` to tag it on screen.
 - `"norad"`: NORAD's public route feed.
 
-Restart after changing it, or override once with `SOURCE=norad npm start`.
+Switch between them at http://localhost:2525/admin. Every open screen follows within a few
+seconds, and the choice survives restarts. It overrides `source` in `config.json`, which only sets
+the starting value. The page has no login, so anyone on the network can use it.
 
 Both sources use the same format and the same code. If NORAD's feed drops out, the
 last good data stays on screen and nothing about the fault is shown on air; check
-the terminal for `[feed]` messages.
+`docker compose logs` for `[feed]` messages.
 
 ## On air
 

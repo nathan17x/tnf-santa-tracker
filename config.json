@@ -1,5 +1,5 @@
 {
-  "port": 8080,
+  "port": 2525,
   "source": "norad",
   "title": "Santa Tracker",
   "credit": "Data: NORAD Tracks Santa",

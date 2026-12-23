@@ -1,0 +1,15 @@
+services:
+  santa-tracker:
+    build: .
+    container_name: santa-tracker
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${HOST_PORT:-2525}:8080"
+    volumes:
+      # Edit config.json on the host, then: docker compose restart
+      - ./config.json:/app/config.json:ro
+      - tiles:/app/.cache
+
+volumes:
+  tiles:

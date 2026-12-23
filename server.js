@@ -5,9 +5,14 @@ import { demoIndex, demoDocument } from './lib/demo.js';
 
 const root = import.meta.dirname;
 const config = JSON.parse(await readFile(path.join(root, 'config.json'), 'utf8'));
-const source = process.env.SOURCE ?? config.source;
 const port = Number(process.env.PORT ?? config.port);
-if (!['demo', 'norad'].includes(source)) throw new Error(`Unknown source "${source}" (use "demo" or "norad")`);
+
+// The data source picked on /admin is remembered here and wins over config.json.
+const SOURCES = ['demo', 'norad'];
+const sourceFile = path.join(root, '.cache', 'source');
+const savedSource = await readFile(sourceFile, 'utf8').catch(() => null);
+let source = process.env.SOURCE ?? (SOURCES.includes(savedSource) ? savedSource : config.source);
+if (!SOURCES.includes(source)) throw new Error(`Unknown source "${source}" (use "demo" or "norad")`);
 
 const NORAD = 'https://route.noradsanta.org/';
 const TILES = 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/BlueMarble_ShadedRelief_Bathymetry/default/500m/6/';
@@ -43,6 +48,20 @@ async function noradDocument(name) {
 async function feed(name, time) {
   if (source === 'norad') return noradDocument(name);
   return name === 'Santa.js' ? demoIndex(time) : demoDocument(name);
+}
+
+async function setSource(next) {
+  if (next === 'norad') await noradDocument('Santa.js'); // refuse to go live if the feed is unreachable
+  await mkdir(path.dirname(sourceFile), { recursive: true });
+  await writeFile(sourceFile, next);
+  source = next;
+  console.log(`[admin] source is now ${source}`);
+}
+
+async function readJson(req) {
+  let body = '';
+  for await (const chunk of req) if ((body += chunk).length > 1000) throw new Error('Request too large');
+  return JSON.parse(body);
 }
 
 // Close-up NASA imagery, kept on disk after first use. A few requests at a time.
@@ -89,6 +108,15 @@ http.createServer(async (req, res) => {
       const { port: _, ...display } = config;
       return sendJson(res, { ...display, source, now: Date.now() });
     }
+    if (url === '/api/source' && req.method === 'POST') {
+      // Requiring JSON stops other websites from posting here through someone's browser.
+      if (!req.headers['content-type']?.startsWith('application/json')) return send(res, 415, 'JSON only', 'text/plain');
+      const { source: next } = await readJson(req).catch(() => ({}));
+      if (!SOURCES.includes(next)) return send(res, 400, 'Unknown source', 'text/plain');
+      await setSource(next);
+      return sendJson(res, { source });
+    }
+    if (url === '/admin') return await sendFile(res, path.join(root, 'public'), 'admin.html');
     if ((m = /^\/feed\/([\w-]+\.js)$/.exec(url))) {
       const data = await feed(m[1], Number(searchParams.get('t')) || Date.now());
       return data ? sendJson(res, data) : send(res, 404, 'Not found', 'text/plain');
