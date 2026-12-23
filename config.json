@@ -1,0 +1,9 @@
+{
+  "port": 8080,
+  "source": "norad",
+  "title": "Santa Tracker",
+  "credit": "Data: NORAD Tracks Santa",
+  "showDemoBadge": false,
+  "followSeconds": 45,
+  "globeSeconds": 18
+}

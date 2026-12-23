@@ -1,0 +1,405 @@
+import * as THREE from 'three';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { Feed } from './feed.js';
+import { createEarth, toLatLon, toVector, R } from './earth.js';
+import { createTeam } from './sleigh.js';
+
+const W = 1920, H = 1080, FOV = 35;
+const FLY_HEIGHT = 1.6, GROUND_HEIGHT = .1;
+const $ = selector => document.querySelector(selector);
+const stage = $('#stage'), params = new URLSearchParams(location.search);
+const clamp01 = v => Math.min(1, Math.max(0, v));
+const smooth = v => { v = clamp01(v); return v * v * (3 - 2 * v); };
+
+/* ---------- clock and configuration ---------- */
+const skew = Number(params.get('skip') ?? 0) * 1000; // testing: jump ahead by N seconds
+let clockOffset = 0, status = {};
+const clock = () => Date.now() + clockOffset;
+async function syncClock() {
+  const sent = Date.now();
+  status = await (await fetch('/api/status')).json();
+  clockOffset = status.now - (sent + Date.now()) / 2 + skew;
+}
+while (true) {
+  try { await syncClock(); break; } catch { await new Promise(r => setTimeout(r, 2000)); }
+}
+setInterval(() => syncClock().catch(() => {}), 300_000);
+
+document.title = $('#title').textContent = status.title;
+$('#credit').textContent = status.credit;
+$('#demo-badge').hidden = !(status.source === 'demo' && status.showDemoBadge);
+
+const fit = () => stage.style.setProperty('--scale', Math.min(innerWidth / W, innerHeight / H));
+addEventListener('resize', fit);
+fit();
+
+/* ---------- scene ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $('#globe'), antialias: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.setClearColor(0x020b18);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(FOV, W / H, .5, 2000);
+camera.setViewOffset(W, H, 0, 90, W, H); // lift the picture clear of the data band
+
+const earth = await createEarth(renderer);
+scene.add(earth.group);
+
+{ // stars
+  const positions = [], colors = [];
+  for (let i = 0; i < 2600; i++) {
+    const v = new THREE.Vector3().randomDirection().multiplyScalar(1200), b = .25 + Math.random() ** 4 * .75;
+    positions.push(...v); colors.push(b * .9, b * .96, b);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  scene.add(new THREE.Points(geometry, new THREE.PointsMaterial({ size: 2.4, sizeAttenuation: false, vertexColors: true })));
+}
+
+const team = createTeam(), santa = new THREE.Group();
+santa.add(team.group);
+scene.add(santa, new THREE.HemisphereLight(0xdcefff, 0x4a5f78, 2.2));
+const key = new THREE.DirectionalLight(0xfff1dc, 3);
+scene.add(key, key.target);
+
+const shadow = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), fill = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  fill.addColorStop(0, 'rgba(0,6,16,.6)'); fill.addColorStop(1, 'rgba(0,6,16,0)');
+  g.fillStyle = fill; g.fillRect(0, 0, 128, 128);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 13).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  mesh.renderOrder = 3;
+  santa.add(mesh);
+  return mesh;
+})();
+
+const flakes = (() => { // light snowfall, fixed to the camera
+  const n = 260, positions = new Float32Array(n * 3), drift = [];
+  for (let i = 0; i < n; i++) {
+    const z = -4 - Math.random() * 14;
+    positions.set([(Math.random() - .5) * 1.4 * -z, (Math.random() - .5) * .8 * -z, z], i * 3);
+    drift.push(Math.random() * 6.28);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const g = c.getContext('2d'), fill = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  fill.addColorStop(0, '#fff'); fill.addColorStop(.4, 'rgba(255,255,255,.8)'); fill.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = fill; g.fillRect(0, 0, 32, 32);
+  const points = new THREE.Points(geometry, new THREE.PointsMaterial({
+    size: .05, map: new THREE.CanvasTexture(c), transparent: true, opacity: .75, depthTest: false, depthWrite: false }));
+  points.frustumCulled = false; points.renderOrder = 10;
+  camera.add(points);
+  scene.add(camera);
+  return dt => {
+    for (let i = 0; i < n; i++) {
+      const z = -positions[i * 3 + 2];
+      drift[i] += dt;
+      positions[i * 3] += Math.sin(drift[i]) * dt * .12;
+      positions[i * 3 + 1] -= dt * (.35 + (i % 5) * .07);
+      if (positions[i * 3 + 1] < -.45 * z) positions[i * 3 + 1] = .45 * z;
+    }
+    geometry.attributes.position.needsUpdate = true;
+  };
+})();
+
+/* ---------- flight ---------- */
+const feed = new Feed(clock);
+await feed.refresh();
+setInterval(() => feed.refresh(), 2000);
+
+const F = 1 / 0.99330562; // geocentric to geodetic, to line up with the imagery
+const surface = ([x, y, z]) => new THREE.Vector3(x, z * F, -y).normalize();
+function groundAt(t) {
+  const p = feed.route.position.at(t);
+  return p ? surface(p) : new THREE.Vector3(0, 1, 0);
+}
+
+const trailMaterial = new LineMaterial({ color: 0xffd76a, linewidth: 5, transparent: true, opacity: .95, depthWrite: false });
+trailMaterial.resolution.set(W, H);
+let trail;
+function updateTrail(now, flying) {
+  if (trail) { scene.remove(trail); trail.geometry.dispose(); trail = null; }
+  const samples = feed.route.position.samples;
+  if (!flying || !samples.length) return;
+  const from = Math.max(feed.route.liftoff ?? 0, samples[0].t), points = [];
+  let last;
+  // The line lifts off the map to meet the back of the sleigh.
+  const here = groundAt(now), rear = 5.6 * (1 - smooth(mix ?? 0));
+  const add = p => {
+    const behind = p.angleTo(here) * R;
+    if (behind < rear) return;
+    const lift = team.group.position.y * Math.exp(-(behind - rear) / 9);
+    points.push(...p.clone().multiplyScalar(R + .12 + lift));
+  };
+  const push = v => {
+    // Long gaps are filled along the great circle so the line hugs the globe.
+    const steps = last ? Math.max(1, Math.ceil(last.angleTo(v) / .01)) : 1;
+    for (let i = 1; i <= steps; i++) {
+      const p = last ? last.clone().lerp(v, i / steps).normalize() : v;
+      add(p);
+    }
+    last = v;
+  };
+  for (const s of samples) {
+    if (s.t < from) continue;
+    if (s.t >= now) break;
+    const v = surface(s.v);
+    if (!last || last.angleTo(v) > .004) push(v);
+  }
+  push(here);
+  if (points.length < 6) return;
+  trail = new Line2(new LineGeometry().setPositions(points), trailMaterial);
+  trail.renderOrder = 4;
+  scene.add(trail);
+}
+
+function turnTowards(current, target, up, amount) {
+  current.addScaledVector(up, -current.dot(up));
+  if (current.lengthSq() < 1e-8) return current.copy(target);
+  current.normalize();
+  const angle = Math.atan2(new THREE.Vector3().crossVectors(current, target).dot(up), current.dot(target));
+  return current.applyAxisAngle(up, angle * amount).normalize();
+}
+
+/* ---------- camera ---------- */
+let view = ['follow', 'globe'].includes(params.get('view')) ? params.get('view') : 'auto';
+let mix = null, autoStart = performance.now();
+addEventListener('keydown', e => {
+  if (e.repeat || e.metaKey || e.ctrlKey) return;
+  if (e.key === '1') view = 'follow';
+  if (e.key === '2') view = 'globe';
+  if (e.key === '3') { view = 'auto'; autoStart = performance.now(); }
+  if (e.key === 'f') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+let idle;
+function wake() {
+  document.body.classList.remove('idle');
+  clearTimeout(idle);
+  idle = setTimeout(() => document.body.classList.add('idle'), 1500);
+}
+addEventListener('mousemove', wake);
+wake();
+
+function wantsGlobe(phase) {
+  if (view !== 'auto') return view === 'globe';
+  if (phase === 'waiting') return false;
+  const { followSeconds: a, globeSeconds: b } = status;
+  return ((performance.now() - autoStart) / 1000) % (a + b) > a;
+}
+
+const lookMatrix = new THREE.Matrix4();
+const pose = (position, target, up) => ({
+  position, quaternion: new THREE.Quaternion().setFromRotationMatrix(lookMatrix.lookAt(position, target, up)),
+});
+function followPose(up, heading, time, height) {
+  const swing = -.75 + Math.sin(time / 23) * .35, pitch = .6 + Math.sin(time / 31) * .06, range = 21;
+  const forward = heading.clone().applyAxisAngle(up, swing);
+  const target = up.clone().multiplyScalar(R + height + .6);
+  const position = target.clone().addScaledVector(up, Math.sin(pitch) * range).addScaledVector(forward, -Math.cos(pitch) * range);
+  return pose(position, target, up);
+}
+let globeDirection;
+function globePose(up, amount) {
+  const { lat, lon } = toLatLon(up);
+  const wanted = toVector(Math.min(38, Math.max(-28, lat * .75)), lon + 8, 1);
+  globeDirection = globeDirection ? globeDirection.lerp(wanted, amount).normalize() : wanted;
+  return pose(globeDirection.clone().multiplyScalar(462), new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
+}
+
+/* ---------- labels ---------- */
+const labelLayer = $('#labels'), labels = new Map();
+function placeLabel(id, text, type, world, visible) {
+  let el = labels.get(id);
+  if (!visible) { if (el) el.style.opacity = 0; return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.className = type;
+    el.style.opacity = 0;
+    labelLayer.append(el);
+    labels.set(id, el);
+  }
+  if (el.textContent !== text) { el.textContent = text; el.size = [el.offsetWidth, el.offsetHeight]; }
+  const p = world.clone().project(camera);
+  const x = (p.x + 1) / 2 * W, y = (1 - p.y) / 2 * H, [w, h] = el.size;
+  return { el, x: type === 'country' ? x - w / 2 : x, y: y - h / 2, w, h };
+}
+const overlaps = (a, b) => a.x < b.x + b.w + 14 && b.x < a.x + a.w + 14 && a.y < b.y + b.h + 8 && b.y < a.y + a.h + 8;
+function facing(world) {
+  return world.clone().normalize().dot(camera.position.clone().sub(world).normalize()) > .22;
+}
+function santaBox() {
+  const xs = [], ys = [], size = team.group.scale.x;
+  for (const [x, y, z] of [[-.6, 0, -6], [.6, 2.6, -6], [-.6, 0, 6], [.6, 2, 6]]) {
+    const p = santa.localToWorld(new THREE.Vector3(x * size, y * size + team.group.position.y, z * size)).project(camera);
+    xs.push((p.x + 1) / 2 * W); ys.push((1 - p.y) / 2 * H);
+  }
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+function updateLabels(stops, close) {
+  const taken = [santaBox(), { x: 0, y: 800, w: W, h: 280 }, { x: 0, y: 0, w: 560, h: 215 }, { x: 1590, y: 0, w: 330, h: 290 }];
+  const settle = box => {
+    if (!box) return;
+    const ok = box.x > 30 && box.x + box.w < W - 30 && box.y > 30 && !taken.some(t => overlaps(t, box));
+    box.el.style.transform = `translate(${box.x.toFixed(1)}px, ${box.y.toFixed(1)}px)`;
+    box.el.style.opacity = ok ? 1 : 0;
+    if (ok) taken.push(box);
+  };
+  for (const [id, stop] of Object.entries(stops)) {
+    settle(placeLabel(id, stop?.name ?? '', `stop ${id}`, stop?.position, Boolean(stop) && facing(stop.position)));
+  }
+  let shown = 0;
+  for (const c of earth.countries) {
+    const visible = close && shown < 14 && c.position.distanceTo(camera.position) < 62 && facing(c.position);
+    const box = placeLabel(c.name, c.name, 'country', c.position, visible);
+    settle(box);
+    if (box && box.el.style.opacity === '1') shown++;
+  }
+}
+
+/* ---------- data band ---------- */
+const setText = (selector, text) => { const el = $(selector); if (el.textContent !== text) el.textContent = text; };
+const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+function duration(seconds) {
+  const s = Math.max(0, Math.ceil(seconds)), h = Math.floor(s / 3600), pad = v => String(v).padStart(2, '0');
+  return h ? `${h}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+}
+function setPlace(id, name = '') {
+  const cut = name.indexOf(',');
+  const place = cut < 0 ? name : name.slice(0, cut), region = cut < 0 ? '' : name.slice(cut + 1).trim();
+  const el = $(`${id} .place`);
+  if (el.dataset.name === name) return;
+  el.dataset.name = name;
+  setText(`${id} .place`, place);
+  setText(`${id} .region`, region);
+  for (const node of [el, $(`${id} .region`)]) { // long names shrink to fit rather than wrap
+    node.style.fontSize = '';
+    const size = parseFloat(getComputedStyle(node).fontSize), room = node.clientWidth;
+    if (node.scrollWidth > room) node.style.fontSize = `${Math.floor(size * room / node.scrollWidth)}px`;
+  }
+}
+const phaseOf = s => ({ flying: 'flying', stopped: 'home' })[s] ?? 'waiting';
+function updateBand(info, phase, now) {
+  if (stage.dataset.phase !== phase) stage.dataset.phase = phase;
+  if (phase === 'waiting') {
+    setText('#countdown .number', info.liftoff ? duration((info.liftoff - now) / 1000) : '');
+    setText('#report .message', info.preparations ?? 'Santa and his team are getting ready for the big night');
+    return;
+  }
+  if (info.gifts !== undefined) setText('#gifts .number', number.format(info.gifts));
+  if (phase !== 'flying') return;
+  setPlace('#last', info.previous);
+  setPlace('#next', info.next);
+  setText('#arrival .number', info.remaining === undefined ? '' : duration(info.remaining));
+  $('#arrival').style.visibility = info.remaining === undefined ? 'hidden' : '';
+}
+
+// Where a stop is on the map: Santa's position when he reaches it.
+const known = new Map();
+function findStops(info, now) {
+  const has = t => { const s = feed.route.position.samples; return s.length && t >= s[0].t && t <= s.at(-1).t; };
+  if (info.next && info.remaining !== undefined && has(now + info.remaining * 1000)) {
+    known.set(info.next, groundAt(now + info.remaining * 1000).multiplyScalar(R + .1));
+  }
+  const stop = name => name && known.has(name) ? { name: name.split(',')[0], position: known.get(name) } : null;
+  return { next: stop(info.next), last: stop(info.previous) };
+}
+let legStart = { next: null, total: 0 };
+function legProgress(info) {
+  if (info.remaining === undefined) return 0;
+  if (legStart.next !== info.next || info.remaining > legStart.total) {
+    legStart = { next: info.next, total: 0 };
+    const now = clock(), entry = feed.route.properties.next.entryAt(now);
+    // Intervals open at the previous stop; fall back to what we have seen ourselves.
+    const elapsed = entry && Number.isFinite(entry.start) ? (now - entry.start) / 1000 : 0;
+    legStart.total = info.remaining + (elapsed < 7200 ? elapsed : 0);
+  }
+  return legStart.total ? clamp01(1 - info.remaining / legStart.total) : 0;
+}
+
+/* ---------- main loop ---------- */
+// If the feed drops out or is between trips, hold the last good values on screen.
+let lastInfo;
+function currentInfo(now) {
+  const info = feed.route.at(now);
+  if (info.status !== undefined || !lastInfo) lastInfo = info;
+  return lastInfo;
+}
+const heading = new THREE.Vector3(0, 0, 1), cameraHeading = heading.clone();
+let started = false, lastFrame = performance.now(), lastTrail = -Infinity, lastTiles = -Infinity, lastText = -Infinity;
+let lastUp = null, run = 0;
+
+function frame(ms) {
+  const dt = Math.min(.1, (ms - lastFrame) / 1000), time = ms / 1000, now = clock();
+  lastFrame = ms;
+  const info = currentInfo(now), phase = phaseOf(info.status), flying = phase === 'flying';
+  const up = groundAt(now);
+
+  // After a jump (new trip, tab asleep) snap everything instead of swooping.
+  if (lastUp && lastUp.angleTo(up) > .15) { started = false; globeDirection = null; }
+  lastUp = up;
+
+  const course = groundAt(now + 700).sub(groundAt(now - 700));
+  course.addScaledVector(up, -course.dot(up));
+  // Parked at a stop or the North Pole: the team slows, lands and stands still.
+  const moving = flying && course.length() > 2e-5 ? 1 : 0;
+  run = started ? run + (moving - run) * (1 - Math.exp(-dt / .8)) : moving;
+  if (Math.abs(moving - run) < .002) run = moving;
+  const height = GROUND_HEIGHT + (FLY_HEIGHT - GROUND_HEIGHT) * smooth(run);
+  if (course.length() > 2e-6) {
+    course.normalize();
+    turnTowards(heading, course, up, started ? 1 - Math.exp(-dt / .9) : 1);
+    turnTowards(cameraHeading, course, up, started ? 1 - Math.exp(-dt / 3.5) : 1);
+  } else {
+    turnTowards(heading, heading.clone(), up, 0);
+    turnTowards(cameraHeading, cameraHeading.clone(), up, 0);
+  }
+
+  const goal = wantsGlobe(phase) ? 1 : 0;
+  mix = mix === null || !started ? goal : clamp01(mix + Math.sign(goal - mix) * Math.min(dt / 5, Math.abs(goal - mix)));
+  const m = smooth(mix);
+
+  const near = followPose(up, cameraHeading, time, height), far = globePose(up, started ? 1 - Math.exp(-dt / 4) : 1);
+  const nearLength = near.position.length(), farLength = far.position.length();
+  const direction = near.position.clone().normalize().lerp(far.position.clone().normalize(), m).normalize();
+  camera.position.copy(direction).multiplyScalar(nearLength * (farLength / nearLength) ** m);
+  camera.quaternion.slerpQuaternions(near.quaternion, far.quaternion, m);
+  camera.updateMatrixWorld();
+
+  const scale = 1 + m * 2;
+  santa.position.copy(up).multiplyScalar(R);
+  santa.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3().crossVectors(up, heading), up, heading));
+  team.group.position.y = height * scale + Math.sin(time * 1.1) * .08 * run;
+  team.group.scale.setScalar(scale);
+  shadow.scale.setScalar(scale);
+  shadow.position.y = .05;
+  shadow.material.opacity = 1 - m;
+  santa.updateMatrixWorld();
+  team.animate(time, dt, run);
+  key.target.position.copy(santa.position);
+  key.position.copy(santa.position).addScaledVector(up, 10)
+    .add(new THREE.Vector3(6, 3, 5).applyQuaternion(camera.quaternion));
+  key.target.updateMatrixWorld();
+
+  const lookGround = up.clone().addScaledVector(cameraHeading, .08).normalize().multiplyScalar(R);
+  earth.update(camera, lookGround, 1 - smooth(m * 3));
+  if (ms - lastTiles > 1000) { lastTiles = ms; earth.updateTiles(lookGround); }
+  if (ms - lastTrail > 250) { lastTrail = ms; updateTrail(now, flying); }
+
+  const stops = findStops(info, now);
+  updateLabels(flying ? stops : { next: null, last: null }, m < .15);
+  if (ms - lastText > 100) { lastText = ms; updateBand(info, phase, now); }
+  if (flying) $('.leg').style.setProperty('--progress', legProgress(info).toFixed(4));
+
+  flakes(dt);
+  renderer.render(scene, camera);
+  started = true;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

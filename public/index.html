@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Santa Tracker</title>
+<link rel="icon" href="data:,">
+<link rel="preload" href="/vendor/@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "/vendor/three/build/three.module.js",
+  "three/addons/": "/vendor/three/examples/jsm/",
+  "topojson-client": "/vendor/topojson-client/src/index.js",
+  "d3-geo": "/vendor/d3-geo/dist/d3-geo.min.mjs",
+  "d3-array": "/vendor/d3-array/dist/d3-array.min.mjs",
+  "internmap": "/vendor/internmap/src/index.js"
+} }
+</script>
+<script type="module" src="/main.js"></script>
+</head>
+<body>
+<main id="stage" data-phase="loading">
+  <canvas id="globe"></canvas>
+  <div id="labels"></div>
+
+  <h1 id="title"></h1>
+  <img id="logo" src="/img/logo.png" alt="Thursday Night Football on Prime Video">
+  <p id="demo-badge" hidden>Demo data</p>
+
+  <section id="band">
+    <div class="flying field" id="last"><h2>Last seen</h2><p class="place"></p><p class="region"></p></div>
+    <div class="flying leg" aria-hidden="true"><i></i><b></b></div>
+    <div class="flying field" id="next"><h2>Heading for</h2><p class="place"></p><p class="region"></p></div>
+    <div class="flying field" id="arrival"><h2>Arriving in</h2><p class="number"></p></div>
+    <div class="waiting field" id="countdown"><h2>Santa lifts off in</h2><p class="number"></p></div>
+    <div class="waiting field" id="report"><h2>North Pole report</h2><p class="message"></p></div>
+    <div class="home field"><h2>Mission complete</h2><p class="place">Santa is home at the North Pole</p></div>
+    <div class="flying home field" id="gifts"><h2>Gifts delivered</h2><p class="number"></p></div>
+  </section>
+  <p id="credit"></p>
+</main>
+</body>
+</html>
