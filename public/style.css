@@ -111,6 +111,28 @@ body.idle { cursor: none; }
   text-shadow: 0 1px 8px rgb(1 12 26 / .95), 0 0 3px rgb(1 12 26 / .7);
 }
 
+/* Speedometer */
+#speedometer {
+  position: absolute; right: 96px; bottom: 278px; width: 340px; height: 299px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #0d3258, var(--navy) 85%);
+  box-shadow: 0 14px 50px rgb(0 8 20 / .5);
+  opacity: 0; transition: opacity .6s;
+}
+[data-phase=flying] #speedometer { opacity: 1; }
+#speedometer svg { display: block; width: 100%; height: 100%; }
+#speedometer path { fill: none; }
+#speedometer .track { stroke: #2a5178; stroke-width: 8; }
+#speedometer .fill { stroke: var(--gold); stroke-width: 8; stroke-dasharray: 1; stroke-dashoffset: 1; }
+#speedometer .major { stroke: var(--snow); stroke-width: 3; }
+#speedometer .minor { stroke: #7fa5c4; stroke-width: 1.5; }
+#speedometer .needle path { fill: var(--red); }
+#speedometer .hub { fill: var(--snow); }
+#speedometer text { text-anchor: middle; fill: var(--snow); }
+#speedometer .scale { font-size: 19px; font-weight: 600; fill: #cfe3ef; dominant-baseline: central; }
+#speedometer .value { font-size: 40px; font-weight: 750; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+#speedometer .unit { font-size: 22px; font-weight: 600; fill: var(--ice); }
+
 /* Map labels */
 #labels { position: absolute; inset: 0; }
 #labels div {

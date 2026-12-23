@@ -46,6 +46,9 @@ The logo is `public/img/logo.png`. The credit under the title shows with both so
 `config.json` also sets the title, credit line, badge, port and shot lengths.
 `?skip=600` jumps ahead 600 seconds, for rehearsing with demo data only.
 
+The speedometer shows Santa's speed worked out from the route positions. Each step on
+the dial is ten times the last.
+
 ## Imagery
 
 NASA Blue Marble. The close-up tiles come from NASA GIBS the first time Santa passes

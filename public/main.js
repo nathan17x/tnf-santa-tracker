@@ -5,6 +5,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { Feed } from './feed.js';
 import { createEarth, toLatLon, toVector, R } from './earth.js';
 import { createTeam } from './sleigh.js';
+import { createSpeedometer } from './speedometer.js';
 
 const W = 1920, H = 1080, FOV = 35;
 const FLY_HEIGHT = 1.6, GROUND_HEIGHT = .1;
@@ -264,7 +265,8 @@ function santaBox() {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 function updateLabels(stops, close) {
-  const taken = [santaBox(), { x: 0, y: 800, w: W, h: 280 }, { x: 0, y: 0, w: 560, h: 215 }, { x: 1590, y: 0, w: 330, h: 290 }];
+  const taken = [santaBox(), { x: 0, y: 800, w: W, h: 280 }, { x: 0, y: 0, w: 560, h: 215 }, { x: 1590, y: 0, w: 330, h: 290 },
+    { x: 1484, y: 503, w: 436, h: 299 }];
   const settle = box => {
     if (!box) return;
     const ok = box.x > 30 && box.x + box.w < W - 30 && box.y > 30 && !taken.some(t => overlaps(t, box));
@@ -344,6 +346,13 @@ function legProgress(info) {
   return legStart.total ? clamp01(1 - info.remaining / legStart.total) : 0;
 }
 
+/* ---------- speed ---------- */
+const speedometer = createSpeedometer($('#speedometer'));
+function speedAt(t) { // mph, from the distance covered in one second of the route
+  const a = feed.route.position.at(t - 500), b = feed.route.position.at(t + 500);
+  return a && b ? Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) * 2.23694 : 0;
+}
+
 /* ---------- main loop ---------- */
 // If the feed drops out or is between trips, hold the last good values on screen.
 let lastInfo;
@@ -418,6 +427,10 @@ function frame(ms) {
   updateLabels(flying ? stops : { next: null, last: null }, m < .15);
   if (ms - lastText > 100) { lastText = ms; updateBand(info, phase, now); }
   if (flying) $('.leg').style.setProperty('--progress', legProgress(info).toFixed(4));
+
+  const mph = flying ? speedAt(now) : 0;
+  if (!started) speedometer.snap(mph);
+  speedometer.update(mph, dt, ms);
 
   flakes(dt);
   renderer.render(scene, camera);
