@@ -53,4 +53,4 @@ runs to 30,000 mph, which suits NORAD's route; the demo route flies faster than 
 
 NASA Blue Marble. The close-up tiles come from NASA GIBS the first time Santa passes
 an area and are kept in `.cache/`. Without internet the built-in base map is used.
-Borders: Natural Earth. Typefaces: Figtree, and VT323 for the title.
+Borders and cities: Natural Earth. Typefaces: Figtree, and VT323 for the title.

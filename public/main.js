@@ -8,9 +8,9 @@ import { createTeam } from './sleigh.js';
 import { createSpeedometer } from './speedometer.js';
 
 const W = 1920, H = 1080, FOV = 35;
-const FLY_HEIGHT = .7, GROUND_HEIGHT = .1; // for a full-size sleigh
+const FLY_HEIGHT = .3, GROUND_HEIGHT = .1; // for a full-size sleigh
 // Follow shot: a smaller sleigh and a closer camera make the ground pass faster on screen.
-const SLEIGH_SIZE = .22, FOLLOW_RANGE = 6, GLOBE_SLEIGH_SIZE = 3;
+const SLEIGH_SIZE = .16, FOLLOW_RANGE = 4.4, FOLLOW_PITCH = .3, GLOBE_SLEIGH_SIZE = 3;
 const $ = selector => document.querySelector(selector);
 const stage = $('#stage'), params = new URLSearchParams(location.search);
 const clamp01 = v => Math.min(1, Math.max(0, v));
@@ -268,7 +268,7 @@ const pose = (position, target, up) => ({
   position, quaternion: new THREE.Quaternion().setFromRotationMatrix(lookMatrix.lookAt(position, target, up)),
 });
 function followPose(up, heading, time, height) {
-  const swing = -.75 + Math.sin(time / 23) * .35, pitch = .6 + Math.sin(time / 31) * .06, range = FOLLOW_RANGE;
+  const swing = -.75 + Math.sin(time / 23) * .35, pitch = FOLLOW_PITCH + Math.sin(time / 31) * .03, range = FOLLOW_RANGE;
   const forward = heading.clone().applyAxisAngle(up, swing);
   const target = up.clone().multiplyScalar(R + height + .6 * SLEIGH_SIZE);
   const position = target.clone().addScaledVector(up, Math.sin(pitch) * range).addScaledVector(forward, -Math.cos(pitch) * range);
@@ -300,8 +300,9 @@ function placeLabel(id, text, type, world, visible) {
   return { el, x: type === 'country' ? x - w / 2 : x, y: y - h / 2, w, h };
 }
 const overlaps = (a, b) => a.x < b.x + b.w + 14 && b.x < a.x + a.w + 14 && a.y < b.y + b.h + 8 && b.y < a.y + a.h + 8;
-function facing(world) {
-  return world.clone().normalize().dot(camera.position.clone().sub(world).normalize()) > .22;
+function facing(world) { // on the visible side of the globe, and in the low follow shot not right on the horizon
+  const edge = .05 + .17 * smooth((mix ?? 0) * 3);
+  return world.clone().normalize().dot(camera.position.clone().sub(world).normalize()) > edge;
 }
 function santaBox() {
   const xs = [], ys = [], size = team.group.scale.x;
@@ -312,6 +313,13 @@ function santaBox() {
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
+const CITY_LABELS = 14, CITY_REACH = 13;
+let nearCities = [];
+function findCities(focus) { // checked once a second; names left behind are dropped
+  nearCities = earth.cities.filter(c => c.position.distanceTo(focus) < CITY_REACH + 6);
+  const keep = new Set(nearCities.map(c => c.id));
+  for (const [id, el] of labels) if (el.className === 'city' && !keep.has(id)) { el.remove(); labels.delete(id); }
+}
 function updateLabels(stops, close) {
   const taken = [santaBox(), { x: 0, y: 800, w: W, h: 280 }, { x: 0, y: 0, w: 560, h: 215 }, { x: 1590, y: 0, w: 330, h: 290 },
     { x: 1484, y: 503, w: 436, h: 299 }];
@@ -321,6 +329,7 @@ function updateLabels(stops, close) {
     box.el.style.transform = `translate(${box.x.toFixed(1)}px, ${box.y.toFixed(1)}px)`;
     box.el.style.opacity = ok ? 1 : 0;
     if (ok) taken.push(box);
+    return ok;
   };
   for (const [id, stop] of Object.entries(stops)) {
     settle(placeLabel(id, stop?.name ?? '', `stop ${id}`, stop?.position, Boolean(stop) && facing(stop.position)));
@@ -329,8 +338,16 @@ function updateLabels(stops, close) {
   for (const c of earth.countries) {
     const visible = close && shown < 14 && c.position.distanceTo(camera.position) < 62 && facing(c.position);
     const box = placeLabel(c.name, c.name, 'country', c.position, visible);
-    settle(box);
-    if (box && box.el.style.opacity === '1') shown++;
+    if (settle(box)) shown++;
+  }
+  // Bigger cities win a crowded spot, but a name already on screen keeps its place.
+  const onScreen = c => labels.get(c.id)?.style.opacity === '1' ? 0 : 1;
+  const order = nearCities.map(c => [onScreen(c), c]).sort((a, b) => a[0] - b[0] || a[1].rank - b[1].rank);
+  let named = 0;
+  for (const [, c] of order) {
+    const atStop = Object.values(stops).some(s => s && (s.name === c.name || s.position.distanceTo(c.position) < .25));
+    const visible = close && !atStop && named < CITY_LABELS && c.position.distanceTo(camera.position) < CITY_REACH && facing(c.position);
+    if (settle(placeLabel(c.id, c.name, 'city', c.position, visible))) named++;
   }
 }
 
@@ -375,8 +392,10 @@ function updateBand(info, phase, now) {
 const known = new Map();
 function findStops(info, now) {
   const has = t => { const s = feed.route.position.samples; return s.length && t >= s[0].t && t <= s.at(-1).t; };
-  if (info.next && info.remaining !== undefined && has(now + info.remaining * 1000)) {
-    known.set(info.next, groundAt(now + info.remaining * 1000).multiplyScalar(R + .1));
+  if (info.next && !known.has(info.next) && info.remaining !== undefined && has(now + info.remaining * 1000)) {
+    const at = groundAt(now + info.remaining * 1000).multiplyScalar(R + .025), name = info.next.split(',')[0];
+    // Share the map's own dot where there is one, so a stop isn't marked twice.
+    known.set(info.next, earth.cities.find(c => c.name === name && c.position.distanceTo(at) < .6)?.position ?? at);
   }
   const stop = name => name && known.has(name) ? { name: name.split(',')[0], position: known.get(name) } : null;
   return { next: stop(info.next), last: stop(info.previous) };
@@ -474,7 +493,7 @@ function frame(ms) {
 
   const lookGround = up.clone().addScaledVector(cameraHeading, .03).normalize().multiplyScalar(R);
   earth.update(camera, lookGround, 1 - smooth(m * 3));
-  if (ms - lastTiles > 1000) { lastTiles = ms; earth.updateTiles(lookGround); }
+  if (ms - lastTiles > 1000) { lastTiles = ms; earth.updateTiles(lookGround); findCities(lookGround); }
   updateTrail(now, up, flying, scale);
 
   const stops = findStops(info, now);

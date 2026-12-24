@@ -141,6 +141,7 @@ body.idle { cursor: none; }
   transition: opacity .5s;
 }
 #labels .country { font-size: 24px; font-weight: 600; color: #e6f2f8; }
+#labels .city { font-size: 21px; font-weight: 600; color: #fff; padding-left: 13px; }
 #labels .stop { font-size: 28px; font-weight: 750; color: #fff; padding-left: 24px; }
 #labels .stop::before {
   content: ""; position: absolute; left: -9px; top: 5px; width: 18px; height: 18px;

@@ -41,7 +41,9 @@ const fragmentShader = `
     // Soft key light that travels with the camera, so Santa is never in darkness.
     vec3 sun = normalize(normalize(camera) + vec3(0.0, .35, 0.0) + normalize(cross(vec3(0.0, 1.0, 0.01), camera)) * -.5);
     c *= .28 + .85 * max(dot(n, sun), 0.0);
-    float rim = pow(1.0 - max(dot(n, view), 0.0), 3.5);
+    // Haze towards the horizon; thinner near the ground, where most of the view is at a low angle.
+    float far = smoothstep(2.0, 60.0, length(camera) - 100.0);
+    float rim = pow(1.0 - max(dot(n, view), 0.0), mix(7.0, 3.5, far));
     c = mix(c, vec3(.16, .42, .72), rim * .75);
     float alpha = isTile > .5 ? (1.0 - smoothstep(fade.x, fade.y, distance(vPos, focus))) * detail : 1.0;
     gl_FragColor = vec4(c, alpha);
@@ -116,6 +118,18 @@ export async function createEarth(renderer) {
     return { name: f.properties.name, area: largest.area, position: toVector(lat, lon, R + .05) };
   }).filter(c => c.area > 2e-5).sort((a, b) => b.area - a.area);
 
+  // Cities, most important first: a dot for every one, with names added by the label layer
+  const cities = (await (await fetch('/data/cities.json')).json())
+    .map(([name, lat, lon], rank) => ({ id: `city ${rank}`, name, rank, position: toVector(lat, lon, R + .025) }));
+  const dot = document.createElement('canvas'); dot.width = dot.height = 32;
+  const pen = dot.getContext('2d');
+  pen.fillStyle = 'rgba(0,12,28,.7)'; pen.beginPath(); pen.arc(16, 16, 15, 0, 7); pen.fill();
+  pen.fillStyle = '#fff'; pen.beginPath(); pen.arc(16, 16, 10, 0, 7); pen.fill();
+  const cityDots = new THREE.Points(new THREE.BufferGeometry().setFromPoints(cities.map(c => c.position)),
+    new THREE.PointsMaterial({ size: .15, map: new THREE.CanvasTexture(dot), transparent: true, depthWrite: false }));
+  cityDots.renderOrder = 2.5;
+  group.add(cityDots);
+
   // Detail tiles near Santa
   function createLayer(layer) {
     const { level, size, reach } = layer, step = size * RAD, tiles = new Map();
@@ -159,11 +173,13 @@ export async function createEarth(renderer) {
   const updateTiles = focus => { for (const update of layers) update(focus); };
 
   return {
-    group, countries,
+    group, countries, cities,
     update(camera, focus, detail) {
       shared.camera.value.copy(camera.position);
       shared.focus.value.copy(focus);
       shared.detail.value = detail;
+      cityDots.material.opacity = detail;
+      cityDots.visible = detail > 0;
     },
     updateTiles,
   };
