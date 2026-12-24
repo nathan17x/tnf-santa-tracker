@@ -204,6 +204,8 @@ function updateTrail(now, here, flying, size) {
 
   // Walk back from Santa. The line starts at the back of the sleigh and settles onto the map.
   const rear = 5.6 * size * (1 - smooth(mix ?? 0)), settle = 9 * Math.min(size, 1), height = team.group.position.y;
+  // In a sharp turn the sleigh has swung away from its path, so bend the line across to meet it.
+  const tail = here.clone().addScaledVector(heading, -rear / R).normalize(), bend = new THREE.Vector3();
   const line = [];
   let previous = here, gap = 0, along = 0;
   for (let i = passed - 1; i >= end; i--) {
@@ -211,12 +213,14 @@ function updateTrail(now, here, flying, size) {
     if (!line.length) {
       if (away >= rear) {
         const start = previous.clone().lerp(p, away > gap ? (rear - gap) / (away - gap) : 1).normalize();
-        line.push(start.clone().multiplyScalar(R + Math.max(height, TRAIL_LIFT)));
+        bend.subVectors(tail, start);
+        line.push(tail.clone().multiplyScalar(R + Math.max(height, TRAIL_LIFT)));
         previous = start;
       } else { previous = p; gap = away; continue; }
     }
     along += previous.angleTo(p) * R;
-    line.push(p.clone().multiplyScalar(R + TRAIL_LIFT + Math.max(0, height - TRAIL_LIFT) * Math.exp(-along / settle) * (i === end ? 0 : 1)));
+    const pull = i === end ? 0 : Math.exp(-along / settle);
+    line.push(p.clone().addScaledVector(bend, pull).normalize().multiplyScalar(R + TRAIL_LIFT + Math.max(0, height - TRAIL_LIFT) * pull));
     previous = p;
   }
   headLine.visible = line.length > 1;
