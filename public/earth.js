@@ -21,7 +21,7 @@ const vertexShader = `
   void main() { vUv = uv; vPos = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`;
 
 const fragmentShader = `
-  uniform sampler2D map; uniform vec3 focus, camera; uniform float detail, isTile;
+  uniform sampler2D map; uniform vec3 focus, camera; uniform float detail, isTile; uniform vec2 fade;
   varying vec2 vUv; varying vec3 vPos;
   float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
   float noise(vec3 p) {
@@ -43,15 +43,17 @@ const fragmentShader = `
     c *= .28 + .85 * max(dot(n, sun), 0.0);
     float rim = pow(1.0 - max(dot(n, view), 0.0), 3.5);
     c = mix(c, vec3(.16, .42, .72), rim * .75);
-    float alpha = isTile > .5 ? (1.0 - smoothstep(19.0, 30.0, distance(vPos, focus))) * detail : 1.0;
+    float alpha = isTile > .5 ? (1.0 - smoothstep(fade.x, fade.y, distance(vPos, focus))) * detail : 1.0;
     gl_FragColor = vec4(c, alpha);
     #include <colorspace_fragment>
   }`;
 
-function earthMaterial(map, isTile) {
+function earthMaterial(map, layer) {
+  const isTile = Boolean(layer);
   return new THREE.ShaderMaterial({
     vertexShader, fragmentShader, transparent: isTile, depthWrite: !isTile,
-    uniforms: { map: { value: map }, isTile: { value: isTile ? 1 : 0 }, ...shared },
+    uniforms: { map: { value: map }, isTile: { value: isTile ? 1 : 0 },
+      fade: { value: new THREE.Vector2(...(layer?.fade ?? [0, 1])) }, ...shared },
     polygonOffset: true, polygonOffsetFactor: isTile ? 1 : 2, polygonOffsetUnits: isTile ? 1 : 2,
   });
 }
@@ -62,15 +64,20 @@ function prepare(texture, anisotropy) {
   return texture;
 }
 
-const TILE = 4.5; // degrees
-const MAX_TILES = 140;
+// Two rings of detail around Santa: NASA's sharpest tiles close in, the next size out to the horizon.
+// Tile size is in degrees; fade is the distance at which a ring dissolves into the one below.
+const LAYERS = [
+  { level: 6, size: 4.5, fade: [19, 30], reach: 34, lift: .004, order: 1 },
+  { level: 7, size: 2.25, fade: [9, 13], reach: 16, lift: .006, order: 1.5 },
+];
+const MAX_TILES = 140; // per ring
 
 export async function createEarth(renderer) {
   const group = new THREE.Group(), loader = new THREE.TextureLoader();
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   const base = prepare(await loader.loadAsync('/img/earth.jpg'), anisotropy);
-  group.add(new THREE.Mesh(new THREE.SphereGeometry(R, 256, 128), earthMaterial(base, false)));
+  group.add(new THREE.Mesh(new THREE.SphereGeometry(R, 256, 128), earthMaterial(base)));
 
   const air = new THREE.Mesh(new THREE.SphereGeometry(R * 1.035, 128, 64), new THREE.ShaderMaterial({
     side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -87,7 +94,7 @@ export async function createEarth(renderer) {
   group.add(air);
 
   // Borders and country names
-  const world = await (await fetch('/vendor/world-atlas/countries-50m.json')).json();
+  const world = await (await fetch('/vendor/world-atlas/countries-10m.json')).json();
   const points = [];
   for (const line of topoMesh(world, world.objects.countries).coordinates) {
     for (let i = 1; i < line.length; i++) {
@@ -110,43 +117,46 @@ export async function createEarth(renderer) {
   }).filter(c => c.area > 2e-5).sort((a, b) => b.area - a.area);
 
   // Detail tiles near Santa
-  const tiles = new Map();
-  function updateTiles(focus) {
-    const { lat, lon } = toLatLon(focus), wanted = [];
-    for (let row = 0; row < 40; row++) {
-      const tileLat = 90 - (row + .5) * TILE;
-      if (Math.abs(tileLat - lat) > 22) continue;
-      for (let col = 0; col < 80; col++) {
-        const distance = toVector(tileLat, -180 + (col + .5) * TILE).distanceTo(focus);
-        if (distance < 34) wanted.push({ key: `${row}/${col}`, row, col, distance });
+  function createLayer(layer) {
+    const { level, size, reach } = layer, step = size * RAD, tiles = new Map();
+    return focus => {
+      const { lat } = toLatLon(focus), wanted = [];
+      for (let row = 0; row < 180 / size; row++) {
+        const tileLat = 90 - (row + .5) * size;
+        if (Math.abs(tileLat - lat) > reach * .65) continue;
+        for (let col = 0; col < 360 / size; col++) {
+          const distance = toVector(tileLat, -180 + (col + .5) * size).distanceTo(focus);
+          if (distance < reach) wanted.push({ key: `${level}/${row}/${col}`, row, col, distance });
+        }
       }
-    }
-    wanted.sort((a, b) => a.distance - b.distance).splice(MAX_TILES);
-    const keep = new Set(wanted.map(w => w.key));
-    for (const [key, tile] of tiles) {
-      if (keep.has(key)) continue;
-      tiles.delete(key);
-      if (!tile.mesh) continue;
-      group.remove(tile.mesh);
-      tile.mesh.geometry.dispose();
-      tile.mesh.material.uniforms.map.value.dispose();
-      tile.mesh.material.dispose();
-    }
-    for (const { key, row, col } of wanted) {
-      if (tiles.has(key)) continue;
-      const tile = {};
-      tiles.set(key, tile);
-      loader.loadAsync(`/tiles/${key}`).then(texture => {
-        if (tiles.get(key) !== tile) return texture.dispose();
-        prepare(texture, anisotropy);
-        const step = TILE * RAD;
-        const geometry = new THREE.SphereGeometry(R + .004, 8, 8, col * step, step, row * step, step);
-        tile.mesh = new THREE.Mesh(geometry, earthMaterial(texture, true));
-        tile.mesh.renderOrder = 1;
-        group.add(tile.mesh);
-      }).catch(() => { setTimeout(() => tiles.get(key) === tile && tiles.delete(key), 30_000); }); // base map shows meanwhile
-    }
+      wanted.sort((a, b) => a.distance - b.distance).splice(MAX_TILES);
+      const keep = new Set(wanted.map(w => w.key));
+      for (const [key, tile] of tiles) {
+        if (keep.has(key)) continue;
+        tiles.delete(key);
+        if (!tile.mesh) continue;
+        group.remove(tile.mesh);
+        tile.mesh.geometry.dispose();
+        tile.mesh.material.uniforms.map.value.dispose();
+        tile.mesh.material.dispose();
+      }
+      for (const { key, row, col } of wanted) {
+        if (tiles.has(key)) continue;
+        const tile = {};
+        tiles.set(key, tile);
+        loader.loadAsync(`/tiles/${key}`).then(texture => {
+          if (tiles.get(key) !== tile) return texture.dispose();
+          prepare(texture, anisotropy);
+          const geometry = new THREE.SphereGeometry(R + layer.lift, 8, 8, col * step, step, row * step, step);
+          tile.mesh = new THREE.Mesh(geometry, earthMaterial(texture, layer));
+          tile.mesh.renderOrder = layer.order;
+          group.add(tile.mesh);
+        }).catch(() => { setTimeout(() => tiles.get(key) === tile && tiles.delete(key), 30_000); }); // base map shows meanwhile
+      }
+    };
   }
+  const layers = LAYERS.map(createLayer);
+  const updateTiles = focus => { for (const update of layers) update(focus); };
 
   return {
     group, countries,

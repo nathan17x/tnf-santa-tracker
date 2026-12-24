@@ -1,10 +1,9 @@
-// Dial for Santa's speed. Each labelled step is ten times the last, so the needle
-// stays readable from a slow hop between towns to an ocean crossing.
-const LOW = 100, HIGH = 1_000_000;   // mph at the two ends of the dial
+// Dial for Santa's speed, in even steps from 0 to 30,000 mph.
+const TOP = 30_000;                  // mph at the end of the dial; the needle rests there above it
 const START = -120, SWEEP = 240;     // degrees, 0 is straight up
 const CX = 150, CY = 132, RADIUS = 100;
 
-const fraction = mph => Math.min(1, Math.max(0, Math.log10(Math.max(mph, LOW) / LOW) / Math.log10(HIGH / LOW)));
+const fraction = mph => Math.min(1, Math.max(0, mph / TOP));
 const point = (f, r) => {
   const a = (START + SWEEP * f) * Math.PI / 180;
   return [CX + Math.sin(a) * r, CY - Math.cos(a) * r].map(v => v.toFixed(1));
@@ -12,16 +11,15 @@ const point = (f, r) => {
 const arc = `M${point(0, RADIUS)} A${RADIUS} ${RADIUS} 0 1 1 ${point(1, RADIUS)}`;
 
 export function createSpeedometer(element) {
-  let ticks = '';
-  for (let decade = LOW; decade < HIGH; decade *= 10) {
-    for (let n = 1; n < 10; n++) {
-      const f = fraction(decade * n), major = n === 1;
-      ticks += `<path class="${major ? 'major' : 'minor'}" d="M${point(f, major ? 82 : 87)} L${point(f, 93)}"/>`;
+  let ticks = '', names = '';
+  for (let mph = 0; mph <= TOP; mph += 1000) {
+    const f = mph / TOP, major = mph % 5000 === 0;
+    ticks += `<path class="${major ? 'major' : 'minor'}" d="M${point(f, major ? 82 : 87)} L${point(f, 93)}"/>`;
+    if (mph % 10_000 === 0) {
+      const [x, y] = point(f, 60);
+      names += `<text class="scale" x="${x}" y="${y}">${mph ? `${mph / 1000}K` : 0}</text>`;
     }
   }
-  ticks += `<path class="major" d="M${point(1, 82)} L${point(1, 93)}"/>`;
-  const names = [[LOW, '0'], [1000, '1K'], [10_000, '10K'], [100_000, '100K'], [HIGH, '1M']]
-    .map(([mph, text]) => { const [x, y] = point(fraction(mph), 63); return `<text class="scale" x="${x}" y="${y}">${text}</text>`; }).join('');
 
   element.innerHTML = `
     <svg viewBox="0 0 300 264" role="img" aria-label="Santa's speed">

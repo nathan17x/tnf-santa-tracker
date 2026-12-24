@@ -15,7 +15,7 @@ let source = process.env.SOURCE ?? (SOURCES.includes(savedSource) ? savedSource 
 if (!SOURCES.includes(source)) throw new Error(`Unknown source "${source}" (use "demo" or "norad")`);
 
 const NORAD = 'https://route.noradsanta.org/';
-const TILES = 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/BlueMarble_ShadedRelief_Bathymetry/default/500m/6/';
+const TILES = 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/BlueMarble_ShadedRelief_Bathymetry/default/500m/';
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.jpg': 'image/jpeg', '.png': 'image/png', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
@@ -79,10 +79,10 @@ async function downloadTile(url) {
   }
 }
 
-async function tile(row, col) {
-  const file = path.join(root, '.cache', 'tiles', `${row}_${col}.jpg`);
+async function tile(level, row, col) {
+  const file = path.join(root, '.cache', 'tiles', `${level === 6 ? '' : `${level}_`}${row}_${col}.jpg`);
   try { return await readFile(file); } catch { /* not cached yet */ }
-  const data = Buffer.from(await downloadTile(`${TILES}${row}/${col}.jpeg`));
+  const data = Buffer.from(await downloadTile(`${TILES}${level}/${row}/${col}.jpeg`));
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, data);
   return data;
@@ -121,8 +121,8 @@ http.createServer(async (req, res) => {
       const data = await feed(m[1], Number(searchParams.get('t')) || Date.now());
       return data ? sendJson(res, data) : send(res, 404, 'Not found', 'text/plain');
     }
-    if ((m = /^\/tiles\/(\d{1,2})\/(\d{1,2})$/.exec(url))) {
-      return send(res, 200, await tile(Number(m[1]), Number(m[2])), 'image/jpeg', 'max-age=604800');
+    if ((m = /^\/tiles\/([67])\/(\d{1,2})\/(\d{1,3})$/.exec(url))) {
+      return send(res, 200, await tile(Number(m[1]), Number(m[2]), Number(m[3])), 'image/jpeg', 'max-age=604800');
     }
     if (url.startsWith('/vendor/')) return await sendFile(res, path.join(root, 'node_modules'), url.slice(8));
     return await sendFile(res, path.join(root, 'public'), url === '/' ? 'index.html' : url.slice(1));

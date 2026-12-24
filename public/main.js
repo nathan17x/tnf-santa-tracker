@@ -8,7 +8,9 @@ import { createTeam } from './sleigh.js';
 import { createSpeedometer } from './speedometer.js';
 
 const W = 1920, H = 1080, FOV = 35;
-const FLY_HEIGHT = 1.6, GROUND_HEIGHT = .1;
+const FLY_HEIGHT = .7, GROUND_HEIGHT = .1; // for a full-size sleigh
+// Follow shot: a smaller sleigh and a closer camera make the ground pass faster on screen.
+const SLEIGH_SIZE = .22, FOLLOW_RANGE = 6, GLOBE_SLEIGH_SIZE = 3;
 const $ = selector => document.querySelector(selector);
 const stage = $('#stage'), params = new URLSearchParams(location.search);
 const clamp01 = v => Math.min(1, Math.max(0, v));
@@ -142,43 +144,89 @@ function groundAt(t) {
   return p ? surface(p) : new THREE.Vector3(0, 1, 0);
 }
 
-const trailMaterial = new LineMaterial({ color: 0xffd76a, linewidth: 5, transparent: true, opacity: .95, depthWrite: false });
+/* ---------- trail ---------- */
+// The whole route is laid out once as closely spaced points. Everything well behind Santa is
+// a fixed line; the last stretch is redrawn every frame so it runs smoothly out of the sleigh.
+const SPACING = .0007, FIXED_STEP = 60, HEAD_POINTS = 170, FIXED_SKIP = 4, TRAIL_LIFT = .04;
+const trailMaterial = new LineMaterial({ color: 0xffd76a, linewidth: 5, transparent: true, depthWrite: false }); // transparent so it draws over the map tiles
 trailMaterial.resolution.set(W, H);
-let trail;
-function updateTrail(now, flying) {
-  if (trail) { scene.remove(trail); trail.geometry.dispose(); trail = null; }
-  const samples = feed.route.position.samples;
-  if (!flying || !samples.length) return;
-  const from = Math.max(feed.route.liftoff ?? 0, samples[0].t), points = [];
-  let last;
-  // The line lifts off the map to meet the back of the sleigh.
-  const here = groundAt(now), rear = 5.6 * (1 - smooth(mix ?? 0));
-  const add = p => {
-    const behind = p.angleTo(here) * R;
-    if (behind < rear) return;
-    const lift = team.group.position.y * Math.exp(-(behind - rear) / 9);
-    points.push(...p.clone().multiplyScalar(R + .12 + lift));
-  };
-  const push = v => {
-    // Long gaps are filled along the great circle so the line hugs the globe.
-    const steps = last ? Math.max(1, Math.ceil(last.angleTo(v) / .01)) : 1;
-    for (let i = 1; i <= steps; i++) {
-      const p = last ? last.clone().lerp(v, i / steps).normalize() : v;
-      add(p);
+const newLine = points => {
+  const line = new Line2(new LineGeometry().setPositions(points), trailMaterial);
+  line.renderOrder = 4;
+  line.frustumCulled = false;
+  scene.add(line);
+  return line;
+};
+const headLine = newLine(new Array((HEAD_POINTS + FIXED_STEP + 4) * 3).fill(0));
+let path = null, pathBuilt = -Infinity, fixedLine = null, fixedEnd = -1;
+
+function updatePath() {
+  const { route } = feed, samples = route.position.samples, count = samples.length;
+  if (path && path.route === route && path.count === count) return;
+  // Usually only new samples at the end; otherwise earlier ones arrived, so start over.
+  const extend = path?.route === route && samples[0]?.t === path.first && samples[path.count - 1]?.t === path.last;
+  // Earlier samples arrive in batches after a reload: take them in every few seconds, not one by one.
+  if (!extend && path?.route === route && performance.now() - pathBuilt < 4000) return;
+  pathBuilt = performance.now();
+  if (!extend) { path = { route, points: [], count: 1 }; fixedEnd = -1; }
+  const { points } = path, from = route.liftoff ?? 0;
+  for (let i = path.count; i < count; i++) {
+    const a = samples[i - 1], b = samples[i];
+    if (a.t < from) continue;
+    if (!points.length) points.push({ t: a.t, v: surface(a.v) });
+    const steps = Math.max(1, Math.ceil(surface(a.v).angleTo(surface(b.v)) / SPACING));
+    for (let k = 1; k <= steps; k++) {
+      const t = a.t + (b.t - a.t) * k / steps, v = surface(route.position.at(t));
+      if (points.at(-1).v.angleTo(v) > SPACING * .7) points.push({ t, v });
     }
-    last = v;
-  };
-  for (const s of samples) {
-    if (s.t < from) continue;
-    if (s.t >= now) break;
-    const v = surface(s.v);
-    if (!last || last.angleTo(v) > .004) push(v);
   }
-  push(here);
-  if (points.length < 6) return;
-  trail = new Line2(new LineGeometry().setPositions(points), trailMaterial);
-  trail.renderOrder = 4;
-  scene.add(trail);
+  Object.assign(path, { count, first: samples[0]?.t, last: samples[count - 1]?.t });
+}
+
+function updateTrail(now, here, flying, size) {
+  updatePath();
+  const { points } = path;
+  let passed = 0, high = points.length; // how many points Santa has flown over
+  while (passed < high) { const mid = (passed + high) >> 1; if (points[mid].t <= now) passed = mid + 1; else high = mid; }
+  const visible = flying && passed > 1;
+  headLine.visible = visible;
+  if (fixedLine) fixedLine.visible = visible;
+  if (!visible) return;
+
+  const end = Math.max(0, Math.floor((passed - HEAD_POINTS) / FIXED_STEP) * FIXED_STEP);
+  if (end !== fixedEnd) {
+    fixedEnd = end;
+    if (fixedLine) { scene.remove(fixedLine); fixedLine.geometry.dispose(); fixedLine = null; }
+    if (end > 0) {
+      fixedLine = newLine(points.slice(0, end + 1).filter((_, i) => i % FIXED_SKIP === 0).flatMap(p => p.v.clone().multiplyScalar(R + TRAIL_LIFT).toArray()));
+    }
+  }
+
+  // Walk back from Santa. The line starts at the back of the sleigh and settles onto the map.
+  const rear = 5.6 * size * (1 - smooth(mix ?? 0)), settle = 9 * Math.min(size, 1), height = team.group.position.y;
+  const line = [];
+  let previous = here, gap = 0, along = 0;
+  for (let i = passed - 1; i >= end; i--) {
+    const p = points[i].v, away = p.angleTo(here) * R;
+    if (!line.length) {
+      if (away >= rear) {
+        const start = previous.clone().lerp(p, away > gap ? (rear - gap) / (away - gap) : 1).normalize();
+        line.push(start.clone().multiplyScalar(R + Math.max(height, TRAIL_LIFT)));
+        previous = start;
+      } else { previous = p; gap = away; continue; }
+    }
+    along += previous.angleTo(p) * R;
+    line.push(p.clone().multiplyScalar(R + TRAIL_LIFT + Math.max(0, height - TRAIL_LIFT) * Math.exp(-along / settle) * (i === end ? 0 : 1)));
+    previous = p;
+  }
+  headLine.visible = line.length > 1;
+  const start = headLine.geometry.attributes.instanceStart, { array } = start.data;
+  for (let i = 1; i < line.length; i++) {
+    line[i - 1].toArray(array, (i - 1) * 6);
+    line[i].toArray(array, (i - 1) * 6 + 3);
+  }
+  start.data.needsUpdate = true;
+  headLine.geometry.instanceCount = Math.max(0, line.length - 1);
 }
 
 function turnTowards(current, target, up, amount) {
@@ -220,9 +268,9 @@ const pose = (position, target, up) => ({
   position, quaternion: new THREE.Quaternion().setFromRotationMatrix(lookMatrix.lookAt(position, target, up)),
 });
 function followPose(up, heading, time, height) {
-  const swing = -.75 + Math.sin(time / 23) * .35, pitch = .6 + Math.sin(time / 31) * .06, range = 21;
+  const swing = -.75 + Math.sin(time / 23) * .35, pitch = .6 + Math.sin(time / 31) * .06, range = FOLLOW_RANGE;
   const forward = heading.clone().applyAxisAngle(up, swing);
-  const target = up.clone().multiplyScalar(R + height + .6);
+  const target = up.clone().multiplyScalar(R + height + .6 * SLEIGH_SIZE);
   const position = target.clone().addScaledVector(up, Math.sin(pitch) * range).addScaledVector(forward, -Math.cos(pitch) * range);
   return pose(position, target, up);
 }
@@ -362,7 +410,7 @@ function currentInfo(now) {
   return lastInfo;
 }
 const heading = new THREE.Vector3(0, 0, 1), cameraHeading = heading.clone();
-let started = false, lastFrame = performance.now(), lastTrail = -Infinity, lastTiles = -Infinity, lastText = -Infinity;
+let started = false, lastFrame = performance.now(), lastTiles = -Infinity, lastText = -Infinity;
 let lastUp = null, run = 0;
 
 function frame(ms) {
@@ -395,21 +443,27 @@ function frame(ms) {
   mix = mix === null || !started ? goal : clamp01(mix + Math.sign(goal - mix) * Math.min(dt / 5, Math.abs(goal - mix)));
   const m = smooth(mix);
 
-  const near = followPose(up, cameraHeading, time, height), far = globePose(up, started ? 1 - Math.exp(-dt / 4) : 1);
+  const near = followPose(up, cameraHeading, time, height * SLEIGH_SIZE), far = globePose(up, started ? 1 - Math.exp(-dt / 4) : 1);
   const nearLength = near.position.length(), farLength = far.position.length();
   const direction = near.position.clone().normalize().lerp(far.position.clone().normalize(), m).normalize();
   camera.position.copy(direction).multiplyScalar(nearLength * (farLength / nearLength) ** m);
   camera.quaternion.slerpQuaternions(near.quaternion, far.quaternion, m);
+  // Keep Santa in frame through the zoom: ease his place in the picture from one shot to the other.
+  const inView = shot => up.clone().multiplyScalar(R).sub(shot.position)
+    .applyQuaternion(shot.quaternion.clone().invert()).normalize();
+  const framed = inView(near).lerp(inView(far), m).normalize().applyQuaternion(camera.quaternion);
+  const toSanta = up.clone().multiplyScalar(R).sub(camera.position).normalize();
+  camera.quaternion.premultiply(new THREE.Quaternion().setFromUnitVectors(framed, toSanta));
   camera.updateMatrixWorld();
 
-  const scale = 1 + m * 2;
+  const scale = SLEIGH_SIZE + m * (GLOBE_SLEIGH_SIZE - SLEIGH_SIZE);
   santa.position.copy(up).multiplyScalar(R);
   santa.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
     new THREE.Vector3().crossVectors(up, heading), up, heading));
-  team.group.position.y = height * scale + Math.sin(time * 1.1) * .08 * run;
+  team.group.position.y = height * scale + Math.sin(time * 1.1) * .08 * run * scale;
   team.group.scale.setScalar(scale);
   shadow.scale.setScalar(scale);
-  shadow.position.y = .05;
+  shadow.position.y = .05 * scale;
   shadow.material.opacity = 1 - m;
   santa.updateMatrixWorld();
   team.animate(time, dt, run);
@@ -418,10 +472,10 @@ function frame(ms) {
     .add(new THREE.Vector3(6, 3, 5).applyQuaternion(camera.quaternion));
   key.target.updateMatrixWorld();
 
-  const lookGround = up.clone().addScaledVector(cameraHeading, .08).normalize().multiplyScalar(R);
+  const lookGround = up.clone().addScaledVector(cameraHeading, .03).normalize().multiplyScalar(R);
   earth.update(camera, lookGround, 1 - smooth(m * 3));
   if (ms - lastTiles > 1000) { lastTiles = ms; earth.updateTiles(lookGround); }
-  if (ms - lastTrail > 250) { lastTrail = ms; updateTrail(now, flying); }
+  updateTrail(now, up, flying, scale);
 
   const stops = findStops(info, now);
   updateLabels(flying ? stops : { next: null, last: null }, m < .15);
