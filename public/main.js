@@ -80,33 +80,68 @@ const shadow = (() => {
   return mesh;
 })();
 
-const flakes = (() => { // light snowfall, fixed to the camera
-  const n = 260, positions = new Float32Array(n * 3), drift = [];
+const flakes = (() => { // snowfall around the camera, swept back past it as Santa flies
+  // The flakes fill a box in front of the camera, about a third of it in shot.
+  const n = 520, box = [6.6, 4.4], near = -2, far = -11;
+  const positions = new Float32Array(n * 3), fades = new Float32Array(n), drift = [];
+  const wrap = (v, low, high) => { const span = high - low; return low + ((v - low) % span + span) % span; };
   for (let i = 0; i < n; i++) {
-    const z = -4 - Math.random() * 14;
-    positions.set([(Math.random() - .5) * 1.4 * -z, (Math.random() - .5) * .8 * -z, z], i * 3);
+    positions.set([(Math.random() * 2 - 1) * box[0], (Math.random() * 2 - 1) * box[1], far + Math.random() * (near - far)], i * 3);
     drift.push(Math.random() * 6.28);
   }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const c = document.createElement('canvas'); c.width = c.height = 32;
-  const g = c.getContext('2d'), fill = g.createRadialGradient(16, 16, 0, 16, 16, 16);
-  fill.addColorStop(0, '#fff'); fill.addColorStop(.4, 'rgba(255,255,255,.8)'); fill.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = fill; g.fillRect(0, 0, 32, 32);
-  const points = new THREE.Points(geometry, new THREE.PointsMaterial({
-    size: .05, map: new THREE.CanvasTexture(c), transparent: true, opacity: .75, depthTest: false, depthWrite: false }));
+  // Each flake is a soft dot drawn out along its own motion, like a camera shutter would catch it.
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  geometry.setIndex([0, 1, 2, 0, 2, 3]);
+  const place = new THREE.InstancedBufferAttribute(positions, 3), fade = new THREE.InstancedBufferAttribute(fades, 1);
+  geometry.setAttribute('place', place);
+  geometry.setAttribute('fade', fade);
+  geometry.instanceCount = n;
+  const uniforms = { streak: { value: new THREE.Vector3() }, opacity: { value: 0 }, radius: { value: .011 } };
+  const points = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `
+      attribute vec3 place; attribute float fade; uniform vec3 streak; uniform float radius;
+      varying vec2 vAt; varying float vLength, vFade;
+      void main() {
+        vec3 tail = place - streak;
+        tail.z = min(tail.z, -.6);
+        vec2 path = tail.xy * (place.z / tail.z) - place.xy; // as seen, at the flake's own distance
+        float len = min(length(path), 1.2);
+        vec2 along = len > 1e-5 ? normalize(path) : vec2(0.0, 1.0), across = vec2(-along.y, along.x);
+        vAt = vec2(position.x * radius, position.y > 0.0 ? len + radius : -radius);
+        vLength = len; vFade = fade / (1.0 + len * 5.0);
+        gl_Position = projectionMatrix * vec4(place.xy + across * vAt.x + along * vAt.y, place.z, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float opacity, radius; varying vec2 vAt; varying float vLength, vFade;
+      void main() {
+        float d = length(vAt - vec2(0.0, clamp(vAt.y, 0.0, vLength))) / radius;
+        gl_FragColor = vec4(1.0, 1.0, 1.0, smoothstep(1.0, .2, d) * vFade * opacity);
+        #include <colorspace_fragment>
+      }` }));
   points.frustumCulled = false; points.renderOrder = 10;
   camera.add(points);
   scene.add(camera);
-  return dt => {
+  const wind = new THREE.Vector3(), turn = new THREE.Quaternion();
+  let speed = 0;
+  return (dt, heading, mph, zoom) => {
+    // Stronger than life, so the speed reads on screen; gentle snowfall when he is slow or parked.
+    speed += (5.5 * Math.min(1.4, mph / 12_000) ** .7 - speed) * (1 - Math.exp(-dt / .8));
+    wind.copy(heading).applyQuaternion(turn.copy(camera.quaternion).invert()).multiplyScalar(-speed);
+    uniforms.streak.value.copy(wind).multiplyScalar(1 / 55);
+    wind.multiplyScalar(dt);
+    uniforms.opacity.value = .9 * (1 - smooth(zoom * 5)); // clear for the globe shot
+    points.visible = uniforms.opacity.value > .005;
     for (let i = 0; i < n; i++) {
-      const z = -positions[i * 3 + 2];
+      const k = i * 3;
       drift[i] += dt;
-      positions[i * 3] += Math.sin(drift[i]) * dt * .12;
-      positions[i * 3 + 1] -= dt * (.35 + (i % 5) * .07);
-      if (positions[i * 3 + 1] < -.45 * z) positions[i * 3 + 1] = .45 * z;
+      positions[k] = wrap(positions[k] + wind.x + Math.sin(drift[i]) * dt * .12, -box[0], box[0]);
+      positions[k + 1] = wrap(positions[k + 1] + wind.y - dt * (.35 + (i % 5) * .07), -box[1], box[1]);
+      const z = positions[k + 2] = wrap(positions[k + 2] + wind.z, far, near);
+      fades[i] = clamp01((near - z) / 1.2) * clamp01((z - far) / 2); // no popping in or out
     }
-    geometry.attributes.position.needsUpdate = true;
+    place.needsUpdate = fade.needsUpdate = true;
   };
 })();
 
@@ -260,10 +295,16 @@ function wake() {
 addEventListener('mousemove', wake);
 wake();
 
-function wantsGlobe(phase) {
+// Automatic: pull out to the globe each time Santa reaches a city, then back in as he heads for the next.
+// Taken from the route itself, so every screen moves together.
+function wantsGlobe(phase, now) {
   if (view !== 'auto') return view === 'globe';
   if (phase === 'waiting') return false;
   const { followSeconds: a, globeSeconds: b } = status;
+  if (phase === 'flying') {
+    const leg = feed.route.leg(now);
+    return Boolean(leg) && now - leg.start < Math.min(b * 1000, (leg.end - leg.start) / 2); // shorter on quick hops
+  }
   return ((performance.now() - autoStart) / 1000) % (a + b) > a;
 }
 
@@ -462,7 +503,7 @@ function frame(ms) {
     turnTowards(cameraHeading, cameraHeading.clone(), up, 0);
   }
 
-  const goal = wantsGlobe(phase) ? 1 : 0;
+  const goal = wantsGlobe(phase, now) ? 1 : 0;
   mix = mix === null || !started ? goal : clamp01(mix + Math.sign(goal - mix) * Math.min(dt / 5, Math.abs(goal - mix)));
   const m = smooth(mix);
 
@@ -509,7 +550,7 @@ function frame(ms) {
   if (!started) speedometer.snap(mph);
   speedometer.update(mph, dt, ms);
 
-  flakes(dt);
+  flakes(dt, heading, mph, m);
   renderer.render(scene, camera);
   started = true;
   requestAnimationFrame(frame);

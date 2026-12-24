@@ -84,6 +84,17 @@ export class Route {
     }
   }
 
+  // When Santa reached the city he was last at, and when he reaches the next: { start, end },
+  // or null before the first city. An interval may be split where one document ends.
+  leg(t) {
+    const { previous } = this.properties, entry = previous.entryAt(t);
+    if (!entry) return null;
+    let start = entry.start, before;
+    while ((before = previous.entryAt(start - 1)) && before.value === entry.value) start = before.start;
+    if (!before) return null;
+    return { start, end: t + (this.properties.remainingTime.at(t) ?? Infinity) * 1000 };
+  }
+
   at(t) {
     const p = this.properties, next = p.next.entryAt(t);
     return {

@@ -37,13 +37,15 @@ last good data stays on screen and nothing about the fault is shown on air; chec
 ## On air
 
 - Press `f` for full screen. The mouse pointer hides itself.
-- `1` follows the sleigh, `2` shows the whole globe, `3` alternates between them (default).
+- `1` follows the sleigh, `2` shows the whole globe, `3` switches between them automatically (default).
 - Lock a client to one shot with `?view=follow` or `?view=globe`.
 - Text sits inside the 90% title-safe area. Output is designed for 1920x1080.
 - Keep the page visible: browsers pause animation in hidden tabs.
 
 The logo is `public/img/logo.png`. The credit under the title shows with both sources; set `"credit": ""` to hide it.
-`config.json` also sets the title, credit line, badge, port and shot lengths.
+The camera pulls out to the globe for `globeSeconds` each time Santa reaches a city, then returns to him.
+Once he is home it alternates between `followSeconds` close up and `globeSeconds` on the globe.
+`config.json` also sets the title, credit line, badge and port.
 `?skip=600` jumps ahead 600 seconds, for rehearsing with demo data only.
 
 The speedometer shows Santa's speed worked out from the route positions. The dial

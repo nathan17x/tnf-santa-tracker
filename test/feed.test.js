@@ -46,3 +46,15 @@ test("reads the pre-launch layout NORAD publishes", () => {
   assert.equal(at.liftoff, Date.parse('2026-12-24T11:00:00Z'));
   assert.equal(route.position.at(Date.parse('2026-12-24T11:00:00.250Z')).length, 3);
 });
+
+test('arrivals are found even when an interval is split between documents', () => {
+  const route = new Route(), T = s => Date.parse('2026-12-24T12:00:00Z') + s * 1000;
+  const span = (a, b, string) => ({ interval: `${new Date(T(a)).toISOString()}/${new Date(T(b)).toISOString()}`, string });
+  route.load([{ id: 'route', previous: [span(0, 100, 'North Pole'), span(100, 150, 'Sydney')],
+    remainingTime: { epoch: new Date(T(0)).toISOString(), number: [100, 200, 300, 0] } }]);
+  route.load([{ id: 'route', previous: [span(150, 300, 'Sydney')] }]);
+  assert.equal(route.leg(T(50)), null); // still on the way to the first city
+  assert.equal(route.leg(T(120)).start, T(100));
+  assert.equal(route.leg(T(200)).start, T(100));
+  assert.equal(route.leg(T(200)).end, T(300));
+});
