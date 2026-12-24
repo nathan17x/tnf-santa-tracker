@@ -82,7 +82,7 @@ const shadow = (() => {
 
 const flakes = (() => { // snowfall around the camera, swept back past it as Santa flies
   // The flakes fill a box in front of the camera, about a third of it in shot.
-  const n = 520, box = [6.6, 4.4], near = -2, far = -11;
+  const n = 280, box = [6.6, 4.4], near = -2, far = -11;
   const positions = new Float32Array(n * 3), fades = new Float32Array(n), drift = [];
   const wrap = (v, low, high) => { const span = high - low; return low + ((v - low) % span + span) % span; };
   for (let i = 0; i < n; i++) {
@@ -97,7 +97,7 @@ const flakes = (() => { // snowfall around the camera, swept back past it as San
   geometry.setAttribute('place', place);
   geometry.setAttribute('fade', fade);
   geometry.instanceCount = n;
-  const uniforms = { streak: { value: new THREE.Vector3() }, opacity: { value: 0 }, radius: { value: .011 } };
+  const uniforms = { streak: { value: new THREE.Vector3() }, opacity: { value: 0 }, radius: { value: .008 } };
   const points = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
     uniforms, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
     vertexShader: `
@@ -127,9 +127,9 @@ const flakes = (() => { // snowfall around the camera, swept back past it as San
   let speed = 0;
   return (dt, heading, mph, zoom) => {
     // Stronger than life, so the speed reads on screen; gentle snowfall when he is slow or parked.
-    speed += (5.5 * Math.min(1.4, mph / 12_000) ** .7 - speed) * (1 - Math.exp(-dt / .8));
+    speed += (3.8 * Math.min(1.4, mph / 12_000) ** .7 - speed) * (1 - Math.exp(-dt / .8));
     wind.copy(heading).applyQuaternion(turn.copy(camera.quaternion).invert()).multiplyScalar(-speed);
-    uniforms.streak.value.copy(wind).multiplyScalar(1 / 55);
+    uniforms.streak.value.copy(wind).multiplyScalar(1 / 80);
     wind.multiplyScalar(dt);
     uniforms.opacity.value = .9 * (1 - smooth(zoom * 5)); // clear for the globe shot
     points.visible = uniforms.opacity.value > .005;
